@@ -79,30 +79,92 @@ function reportHtml(d) {
   const fail = job?.status === "failed" ? `<div class="note down">上次產生失敗：${esc(job.error)}</div>` : "";
   if (!d.report) return `<div class="card report"><h3>AI 研究報告</h3>${fail}
     <p class="muted">把下方的營收、季報、估值、同業、FactSet、籌碼資料交給 AI（${esc(ai.model)}），並讓它上網搜尋法說會、財測、券商目標價，整理成研究報告。</p>${btn("產生 AI 報告")}</div>`;
-  const r = d.report.report, u = d.report.usage || {};
+  const r = d.report.report, u = d.report.usage || {}, c = d.close;
   const list = (xs) => (xs?.length ? `<ul class="hl">${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<div class="muted">無</div>`);
   const pts = (xs) => (xs?.length ? `<ul class="hl">${xs.map((x) => `<li>${esc(x.point)} <small class="muted">— ${esc(x.source)}</small></li>`).join("")}</ul>` : `<div class="muted">無</div>`);
-  const v = r.valuation || {}, k = r.key_levels || {};
+  const ret = (p) => (p != null && c ? (p / c - 1) * 100 : null);
+  const mid = (lo, hi) => (lo != null && hi != null ? (lo + hi) / 2 : lo ?? hi ?? null);
+  const rng = (lo, hi) => (lo == null && hi == null ? "-" : lo == null || hi == null || lo === hi ? num(lo ?? hi, 0) : `${num(lo, 0)}～${num(hi, 0)}`);
+  const retCell = (p) => `<td class="num ${cls(ret(p))}">${pct(ret(p))}</td>`;
+  const v = r.valuation || {}, k = r.key_levels || {}, ev = r.event_impact, rr = r.risk_reward, tp = r.trading_plan;
+  const stop = tp?.left?.stop ?? k.invalidation;
+  const sc = Object.fromEntries((r.scenarios || []).map((x) => [x.name, x]));
+  const scMid = (n) => (sc[n] ? mid(sc[n].price_low, sc[n].price_high) : null);
+  // 風險報酬比由系統計算，不用 AI 的數字
+  const ratio = (up, down) => (up != null && down != null && down > 0 ? (up / down).toFixed(1) : null);
+  const rrTarget = ratio(r.target_price != null && c ? r.target_price - c : null, stop != null && c ? c - stop : null);
+  const rrScen = ratio(scMid("Bull") != null ? scMid("Bull") - c : null, scMid("Bear") != null ? c - scMid("Bear") : null);
+  const verdictOf = (lo, hi) => { const m = mid(lo, hi); if (m == null || !c) return "-"; const x = (c / m - 1) * 100;
+    return x < -10 ? `<span class="up">便宜 ${Math.abs(x).toFixed(1)}%</span>` : x > 10 ? `<span class="down">偏貴 ${x.toFixed(1)}%</span>` : `合理 ${pct(-x)}`; };
+  const scenBar = () => {
+    const xs = (r.scenarios || []).filter((x) => x.price_low != null && x.price_high != null);
+    if (!xs.length || !c) return "";
+    const lo = Math.min(c, ...xs.map((x) => x.price_low)), hi = Math.max(c, ...xs.map((x) => x.price_high)), span = hi - lo || 1;
+    const at = (p) => ((p - lo) / span) * 100;
+    return `<div class="scen-bar">${xs.map((x) => `<span class="scen scen-${x.name.toLowerCase()}" style="left:${at(x.price_low)}%;width:${Math.max(1, at(x.price_high) - at(x.price_low))}%" title="${esc(x.name)} ${rng(x.price_low, x.price_high)}">${esc(x.name)}</span>`).join("")}
+      <span class="scen-now" style="left:${at(c)}%" title="現價 ${c}"></span>${stop != null && stop >= lo ? `<span class="scen-stop" style="left:${at(stop)}%" title="失效價 ${stop}"></span>` : ""}</div>
+      <div class="band-labels"><span>${num(lo, 0)}</span><span><b class="up">▲</b> 現價 ${c}${stop != null ? `｜<b class="down">┃</b> 失效價 ${num(stop, 0)}` : ""}</span><span>${num(hi, 0)}</span></div>`;
+  };
+  const capText = d.market_cap == null ? "-" : d.market_cap >= 1e12 ? `${(d.market_cap / 1e12).toFixed(2)} 兆` : `${num(d.market_cap / 1e8, 0)} 億`;
   return `<div class="card report">
     <div class="row-between"><h3>AI 研究報告 <span class="badge ${RATING_CLS[r.rating] || "kind"}" style="font-size:13px">${esc(r.rating)}</span></h3>
       <div>${d.reports.length > 1 ? `<select id="reportPick">${d.reports.map((x) => `<option value="${x.id}" ${x.id === d.report.id ? "selected" : ""}>${esc(x.created_at.replace("T", " ").slice(0, 16))}</option>`).join("")}</select>` : ""}</div></div>
     <div class="headline">${esc(r.headline)}</div>
     ${fail}
+    <div class="verdict-strip">
+      <div><div class="label">本站評等</div><b class="${RATING_CLS[r.rating] || ""}">${esc(r.rating)}</b></div>
+      <div><div class="label">現價 → 目標價</div><b>${c ?? "-"} → ${r.target_price != null ? num(r.target_price, 0) : "-"}</b>
+        ${r.target_price != null ? ` <span class="${cls(ret(r.target_price))}">${pct(ret(r.target_price))}</span>` : ""}</div>
+      <div><div class="label">失效價（收盤跌破）</div><b class="down">${stop != null ? num(stop, 0) : "-"}</b>
+        ${stop != null && c ? ` <small class="muted">${pct(ret(stop))}</small>` : ""}</div>
+      <div><div class="label">市值</div><b>${capText}</b></div>
+      <div><div class="label">風險報酬比</div><b>${rrTarget ? `${rrTarget} : 1` : "-"}</b> <small class="muted">目標價 vs 失效價</small></div>
+    </div>
+    ${r.target_basis ? `<p class="muted" style="font-size:13px">目標價依據：${esc(r.target_basis)}</p>` : ""}
     <h4>三句話總結</h4>${list(r.summary)}
-    <h4>催化劑</h4>${r.catalysts?.length ? `<table><tbody>${r.catalysts.map((c) => `<tr><td class="muted" style="white-space:nowrap">${esc(c.date)}</td><td>${esc(c.event)} <small class="muted">— ${esc(c.source)}</small></td></tr>`).join("")}</tbody></table>` : `<div class="muted">無</div>`}
-    <div class="grid" style="margin-top:8px"><div><h4 class="up">多方觀點</h4>${pts(r.bull_points)}</div><div><h4 class="down">空方／謹慎觀點</h4>${pts(r.bear_points)}</div></div>
-    <h4>機構觀點</h4>${r.analyst_views?.length ? `<div class="table-wrap"><table><thead><tr><th>機構</th><th>日期</th><th>評等</th><th class="num">目標價</th><th>說明</th></tr></thead><tbody>
-      ${r.analyst_views.map((a) => `<tr><td>${esc(a.institution)}</td><td class="muted">${esc(a.date)}</td><td>${esc(a.rating)}</td><td class="num">${num(a.target_price, 1)}</td><td>${esc(a.note)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="muted">查無</div>`}
-    <h4>估值判斷：<span class="${v.verdict === "便宜" ? "up" : v.verdict === "偏貴" ? "down" : ""}">${esc(v.verdict)}</span>
-      ${v.fair_low != null ? `<span class="muted" style="font-weight:400">合理區間 ${num(v.fair_low, 0)}～${num(v.fair_high, 0)}（現價 ${d.close}）</span>` : ""}</h4>
+    ${ev ? `<h4>⓪ 事件影響分析</h4><table class="kv"><tbody>
+      <tr><th>事件</th><td>${esc(ev.event)}</td></tr><tr><th>傳導路徑</th><td>${esc(ev.path)}</td></tr>
+      <tr><th>事件前</th><td>${esc(ev.before)}</td></tr><tr><th>事件後</th><td>${esc(ev.after)}</td></tr></tbody></table>` : ""}
+    <h4>${r.catalyst_summary != null ? "① 催化劑分析" : "催化劑"}</h4>
+    ${r.catalyst_summary ? `<p class="callout">${esc(r.catalyst_summary)}</p>` : ""}
+    ${r.catalysts?.length ? `<ol class="timeline">${r.catalysts.map((x) => `<li><span class="t-date">${esc(x.date)}</span>${esc(x.event)} <small class="muted">— ${esc(x.source)}</small></li>`).join("")}</ol>` : `<div class="muted">無</div>`}
+    <div class="grid" style="margin-top:8px"><div><h4 class="up">市場主流敘事（多方）</h4>${pts(r.bull_points)}</div><div><h4 class="down">空方／謹慎觀點</h4>${pts(r.bear_points)}</div></div>
+    <h4>機構法人觀點</h4>${r.analyst_views?.length ? `<div class="table-wrap"><table><thead><tr><th>機構</th><th>日期</th><th>評等</th><th class="num">目標價</th><th class="num">相對現價</th><th>EPS 預估與依據</th></tr></thead><tbody>
+      ${r.analyst_views.map((a) => `<tr><td>${esc(a.institution)}</td><td class="muted">${esc(a.date)}</td><td>${esc(a.rating)}</td><td class="num">${num(a.target_price, 0)}</td>${retCell(a.target_price)}<td>${esc(a.note)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="muted">查無</div>`}
+    <h4>籌碼面</h4><p>${esc(r.chips_view)}</p>
+    <h4>${v.methods ? "② " : ""}估值判斷：<span class="${v.verdict === "便宜" ? "up" : v.verdict === "偏貴" ? "down" : ""}">${esc(v.verdict)}</span>
+      ${v.fair_low != null ? `<span class="muted" style="font-weight:400">合理區間 ${rng(v.fair_low, v.fair_high)}（現價 ${c}）</span>` : ""}</h4>
     <p>${esc(v.explanation)} <small class="muted">— ${esc(v.method)}</small></p>
-    <h4>情境</h4>${r.scenarios?.length ? `<div class="table-wrap"><table><thead><tr><th>情境</th><th class="num">價位</th><th class="num">相對現價</th><th>期間</th><th>條件</th></tr></thead><tbody>
-      ${r.scenarios.map((s) => { const mid = s.price_low != null && s.price_high != null ? (s.price_low + s.price_high) / 2 : null;
-        return `<tr><td><b>${esc(s.name)}</b></td><td class="num">${num(s.price_low, 0)}～${num(s.price_high, 0)}</td>
-        <td class="num ${cls(mid - d.close)}">${mid && d.close ? pct((mid / d.close - 1) * 100) : "-"}</td><td class="muted">${esc(s.horizon)}</td><td>${esc(s.condition)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
+    ${v.methods?.length ? `<h4>估值方法交叉檢核</h4><div class="table-wrap"><table><thead><tr><th>方法</th><th>關鍵假設</th><th class="num">合理價區間</th><th class="num">中值</th><th class="num">現價 vs 中值</th><th>信度</th></tr></thead><tbody>
+      ${v.methods.map((m) => `<tr><td>${esc(m.method)}</td><td>${esc(m.assumption)}</td><td class="num">${rng(m.fair_low, m.fair_high)}</td>
+        <td class="num">${num(mid(m.fair_low, m.fair_high), 0)}</td><td class="num">${verdictOf(m.fair_low, m.fair_high)}</td><td>${esc(m.confidence)}</td></tr>`).join("")}</tbody></table></div>
+      <div class="note">「便宜／偏貴」：現價比區間中值低或高超過 10%。各方法不互相平均。</div>` : ""}
+    ${rr ? `<h4>③ 風險報酬</h4><div class="rr-grid">
+      <div><div class="label">機構情緒</div>${esc(rr.institution_sentiment)}</div><div><div class="label">散戶情緒</div>${esc(rr.retail_sentiment)}</div>
+      <div><div class="label">股價動能與法人</div>${esc(rr.momentum)}</div><div><div class="label">分析師預測</div>${esc(rr.analyst_forecast)}</div></div>` : ""}
+    ${r.valuation_path?.length ? `<h4>三年估值路徑</h4><div class="table-wrap"><table><thead><tr><th>年度</th><th class="num">EPS 假設</th><th class="num">合理倍數</th><th class="num">對應價位</th><th class="num">中值</th><th class="num">現價買入隱含報酬</th></tr></thead><tbody>
+      ${r.valuation_path.map((y) => { const lo = y.eps != null && y.pe_low != null ? y.eps * y.pe_low : null, hi = y.eps != null && y.pe_high != null ? y.eps * y.pe_high : null;
+        return `<tr><td>${esc(y.year)}</td><td class="num">${num(y.eps)} <small class="muted">${esc(y.eps_note)}</small></td>
+          <td class="num">${y.pe_low ?? "-"}～${y.pe_high ?? "-"}x</td><td class="num">${rng(lo, hi)}</td><td class="num">${num(mid(lo, hi), 0)}</td>${retCell(mid(lo, hi))}</tr>`; }).join("")}</tbody></table></div>
+      <div class="note">價位 = EPS × 倍數，由系統計算；報酬為累積報酬、未含股利。</div>` : ""}
+    <h4>${r.scenarios?.length > 3 ? "四種股價情境" : "情境"}</h4>${scenBar()}
+    ${r.scenarios?.length ? `<div class="table-wrap"><table><thead><tr><th>情境</th><th class="num">價位</th><th class="num">相對現價（中值）</th><th>期間</th><th>推導依據</th></tr></thead><tbody>
+      ${r.scenarios.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="num">${rng(x.price_low, x.price_high)}</td>${retCell(mid(x.price_low, x.price_high))}<td class="muted">${esc(x.horizon)}</td><td>${esc(x.condition)}</td></tr>`).join("")}</tbody></table></div>
+      ${rrScen ? `<div class="note">以中值計，Bull ${pct(ret(scMid("Bull")))} 對 Bear ${pct(ret(scMid("Bear")))}，約 ${rrScen} : 1${rrTarget ? `；到目標價對到失效價約 ${rrTarget} : 1` : ""}。</div>` : ""}` : ""}
+    ${tp ? `<h4>交易計畫（左側／右側雙軌）</h4><div class="grid">
+      <div class="plan"><b>左側｜逆勢分批，適合中長期</b>
+        ${tp.left?.batches?.length ? `<div class="table-wrap"><table><thead><tr><th>批次</th><th class="num">價位</th><th class="num">比重</th><th>說明</th></tr></thead><tbody>
+          ${tp.left.batches.map((x, i) => `<tr><td>第${"一二三四五"[i] || i + 1}批</td><td class="num">${rng(x.price_low, x.price_high)}</td><td class="num">${x.weight != null ? x.weight + "%" : "-"}</td><td>${esc(x.note)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+        <p><b class="down">硬停損：收盤跌破 ${num(tp.left?.stop, 0)}</b><br><small>${esc(tp.left?.stop_reason)}</small></p></div>
+      <div class="plan"><b>右側｜順勢突破，適合波段</b>
+        <table class="kv"><tbody><tr><th>觸發條件</th><td>${esc(tp.right?.trigger)}</td></tr>
+          <tr><th>進場區</th><td>${rng(tp.right?.entry_low, tp.right?.entry_high)}</td></tr>
+          <tr><th>移動停利</th><td>${esc(tp.right?.trailing_stop)}</td></tr><tr><th>假突破失效</th><td>${esc(tp.right?.false_breakout)}</td></tr></tbody></table></div></div>
+      ${tp.take_profit?.length ? `<div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>減碼（兩軌共用）</th><th class="num">價位</th><th class="num">相對現價</th><th>賣出</th><th>條件</th></tr></thead><tbody>
+        ${tp.take_profit.map((x, i) => `<tr><td>第${"一二三"[i] || i + 1}次減碼</td><td class="num">${rng(x.price_low, x.price_high)}</td>${retCell(mid(x.price_low, x.price_high))}<td>${esc(x.sell)}</td><td>${esc(x.condition)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      <div class="note">交易計畫是依估值與價位推導的分析框架，不是精確預測，也不是投資建議。</div>` : ""}
     <h4>關鍵價位</h4><p>支撐 ${(k.support || []).map((x) => num(x, 1)).join("、") || "-"}　壓力 ${(k.resistance || []).map((x) => num(x, 1)).join("、") || "-"}
       ${k.invalidation != null ? `　<b>論點失效價 ${num(k.invalidation, 1)}</b>` : ""}<br><small class="muted">${esc(k.explanation)}</small></p>
-    <h4>籌碼面</h4><p>${esc(r.chips_view)}</p>
     <div class="grid"><div><h4>風險</h4>${list(r.risks)}</div><div><h4>下一個驗證點</h4>${list(r.watch_items)}</div></div>
     <h4>資料來源</h4><ul class="sources">${[...(r.sources || []), ...(r.web_sources || [])].slice(0, 30).map((s) =>
       `<li>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a>` : esc(s.title)} ${s.date ? `<small class="muted">${esc(s.date)}</small>` : ""}</li>`).join("")}</ul>
